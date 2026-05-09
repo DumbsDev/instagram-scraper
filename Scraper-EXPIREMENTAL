@@ -1,0 +1,329 @@
+# this one is not fully tested and may bug out or break. I was able to get to 500 followers must faster than the non expiremental, but it bugged out at 5000. I did leave it afk so that may be why.
+
+import time
+import random
+import json
+import httpx
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from playwright.sync_api import sync_playwright 
+# if ur gonna use this code, you have to use:
+# pip install httpx
+# pip install httpx playwright
+# if it still does not work, try also running [pip install httpx[httpx2]]
+
+# config (set the amount of followers to find, and the username)
+# if you wanna make it more like an actual app you can just change it to:
+# TARGET_USERNAME = input("Please enter the username of the target account: ")  |  but i dont wanna do that cuz i dont wanna type it in every time lol
+
+TARGET_USERNAME = "prockosock"
+AMOUNT = 5000
+
+OUTPUT_FILE = "follower_ranking.txt"
+SAVE_PROGRESS_FILE = "progress.json"
+
+MAX_WORKERS = 4  # (2-5 recommended), any less is too slow and any more is too risky
+
+# main 
+
+def run_interceptor_scraper(target_username, amount=5000):
+
+    with sync_playwright() as p:
+
+        browser = p.chromium.launch(
+            headless=False,
+            slow_mo=50
+        )
+
+        context = browser.new_context()
+        page = context.new_page()
+
+        captured_users = []
+        seen = set()
+
+        def handle_response(response):
+
+            if "/friendships/" in response.url and "/followers/" in response.url:
+
+                try:
+                    data = response.json()
+
+                    for user in data.get("users", []):
+
+                        if len(captured_users) >= amount:
+                            return
+
+                        username = user.get("username")
+
+                        if not username:
+                            continue
+
+                        if username not in seen:
+
+                            seen.add(username)
+
+                            captured_users.append({
+                                "username": username,
+                                "pk": user.get("pk")
+                            })
+
+                except:
+                    pass
+
+        page.on("response", handle_response)
+
+        # start up and login
+
+        # key for prefixes:
+        # [*] = waiting / attempted
+        # [+] = succeeded
+        # [-] = failed
+        # [!] = warning
+        # [?] = error
+
+        print("[*] opening instagram login page...")
+
+        page.goto("https://www.instagram.com/accounts/login/")
+
+        print("\nplease login TO A BURNER ACCOUNT manually.") # The burner is at risk being banned. DO NOT use your main account or one u care about.
+        print("after login, instagram homepage must load. close any popups.\n")
+
+        page.wait_for_url("https://www.instagram.com/", timeout=0)
+
+        print("[+] Logged in successfully.")
+
+        # enter target account
+
+        page.goto(f"https://www.instagram.com/{target_username}/")
+
+        print(f"\nopen followers popup window for @{target_username} manually (click the follower count).\n")
+
+        page.wait_for_selector('div[role="dialog"]', timeout=0)
+
+        print("[+] Followers dialog detected.")
+
+        # Click inside popup for focus
+        page.mouse.click(600, 400)
+        print("if not detected manually click the popup box!!!!")
+
+        # human like scrolling (randomized)
+
+        last_count = 0
+        stuck_cycles = 0
+
+        print("\n[*] collecting usernames...\n")
+
+        while len(captured_users) < amount:
+
+            # Random number of scrolls
+            scrolls = random.randint(2, 5)
+
+            for _ in range(scrolls):
+
+                scroll_amount = random.randint(600, 1800)
+
+                page.mouse.wheel(0, scroll_amount)
+
+                time.sleep(random.uniform(0.2, 0.6))
+
+            # Sometimes scroll slightly upward
+            if random.random() < 0.15:
+
+                page.mouse.wheel(0, -random.randint(200, 800))
+
+                time.sleep(random.uniform(0.1, 0.5))
+
+            # Random pause
+            pause = random.uniform(0.1, 0.2)
+
+            print(
+                f"sleeping {pause:.2f}s | "
+                f"{len(captured_users)}/{amount}"
+            )
+
+            time.sleep(pause)
+
+            current_count = len(captured_users)
+
+            # Anti-stuck logic
+            if current_count == last_count:
+
+                stuck_cycles += 1
+
+                print(f"[!] possibly stuck ({stuck_cycles})")
+
+                page.mouse.wheel(0, -1200)
+
+                time.sleep(random.uniform(0.5, 1))
+
+                page.mouse.wheel(0, 2500)
+
+            else:
+
+                stuck_cycles = 0
+
+            # long pause, slows speed a lot BUT helps with stopping rate limiting and flagging
+
+            #if random.random() < 0.03:
+            #    long_pause = random.uniform(3, 12)
+            #    print(f"[BREAK] Long pause {long_pause:.2f}s")
+            #    time.sleep(long_pause)
+
+            # Save progress
+            if len(captured_users) % 100 == 0 and len(captured_users) != 0:
+
+                with open(SAVE_PROGRESS_FILE, "w", encoding="utf-8") as f:
+
+                    json.dump(captured_users, f, indent=2)
+
+                print(f"[+] progress saved ({len(captured_users)})")
+
+            last_count = current_count
+
+            if stuck_cycles >= 10:
+
+                print("[!] too many stuck cycles.")
+                break
+
+        print(f"\n[+] collected {len(captured_users)} usernames.")
+
+        # =====================================================
+        # EXTRACT COOKIES
+        # =====================================================
+
+        cookies = context.cookies()
+
+        cookie_header = "; ".join(
+            [f"{c['name']}={c['value']}" for c in cookies]
+        )
+
+        headers = {
+            "User-Agent":
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+            "X-IG-App-ID": "936619743392459",
+            "Cookie": cookie_header
+        }
+
+        client = httpx.Client(
+            headers=headers,
+            timeout=20
+        )
+
+        # =====================================================
+        # FETCH COUNTS
+        # =====================================================
+
+        print("\n[*] Fetching follower counts...\n")
+
+        final_results = []
+
+        def fetch_user(user):
+
+            username = user["username"]
+
+            try:
+
+                url = (
+                    "https://www.instagram.com/api/v1/"
+                    f"users/web_profile_info/?username={username}"
+                )
+
+                response = client.get(url)
+
+                if response.status_code != 200:
+                    print(f"[STATUS] @{username}: {response.status_code}")
+                    print(response.text[:300])
+                    return None
+
+                data = response.json()
+
+                count = (
+                    data["data"]["user"]
+                    ["edge_followed_by"]["count"]
+                )
+
+                # Human-like delay
+                time.sleep(random.uniform(0.25, 0.63))
+
+                return {
+                    "username": username,
+                    "count": count
+                }
+
+            except Exception as e:
+                print(f"[ERROR] @{username}: {e}")
+                return None
+
+        completed = 0
+
+        with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
+
+            futures = [
+                executor.submit(fetch_user, user)
+                for user in captured_users
+            ]
+
+            for future in as_completed(futures):
+
+                result = future.result()
+
+                completed += 1
+
+                if result:
+
+                    final_results.append(result)
+
+                    print(
+                        f"[{completed}/{len(captured_users)}] "
+                        f"@{result['username']}: "
+                        f"{result['count']}"
+                    )
+
+                else:
+
+                    print(
+                        f"[{completed}/{len(captured_users)}] FAILED"
+                    )
+
+                # Occasional cooldown
+                if completed % 250 == 0:
+
+                    cooldown = random.uniform(1, 3)
+
+                    print(
+                        f"\n[COOLDOWN] Sleeping "
+                        f"{cooldown:.2f}s\n"
+                    )
+
+                    time.sleep(cooldown)
+
+        # sort the set by largest to smallest
+
+        print("\n[*] Sorting results...\n")
+
+        sorted_results = sorted(
+            final_results,
+            key=lambda x: x["count"],
+            reverse=True
+        )
+
+        # save the data to the designated output file in the style of:
+        # {follower} | @username   -->   15300 | @prockosock
+
+        with open(OUTPUT_FILE, "w", encoding="utf-8") as f:
+
+            for entry in sorted_results:
+
+                f.write(
+                    f"{entry['count']} | "
+                    f"@{entry['username']}\n"
+                )
+
+        print("\n[+] Finished successfully.")
+        print(f"[+] Saved to {OUTPUT_FILE}")
+
+        browser.close()
+
+run_interceptor_scraper(
+    target_username=TARGET_USERNAME,
+    amount=AMOUNT
+)
