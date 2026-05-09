@@ -1,0 +1,108 @@
+# slower than the expiremental but safer and works properly. This one is worse commented and if u have any questions dm me on instagram (@prockosock) or discord (@sleepyybox) and i'll explain what
+# each thing does or is for. :3
+
+import time
+import random
+from playwright.sync_api import sync_playwright
+# if ur gonna use this code, you have to use:
+# pip install httpx
+# pip install httpx playwright
+# if it still does not work, try also running [pip install httpx[httpx2]]
+
+# config (set the amount of followers to find, and the username)
+# if you wanna make it more like an actual app you can just change it to:
+# TARGET_USERNAME = input("Please enter the username of the target account: ")  |  but i dont wanna do that cuz i dont wanna type it in every time lol
+
+def run_interceptor_scraper(target_username, my_user, my_pass, amount=50):
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=False) 
+        context = browser.new_context()
+        page = context.new_page()
+
+        captured_users = [] 
+        final_results = []
+
+        def handle_response(response):
+            if "/friendships/" in response.url and "/followers/" in response.url:
+                try:
+                    data = response.json()
+                    for user in data.get('users', []):
+                        if len(captured_users) < amount:
+                            username = user['username']
+                            if username not in [u['user'] for u in captured_users]:
+                                captured_users.append({'user': username, 'id': user['pk']})
+                except:
+                    pass
+
+        page.on("response", handle_response)
+
+        page.goto("https://www.instagram.com/accounts/login/")
+        page.wait_for_url("https://www.instagram.com/", timeout=120000)
+        
+        page.goto(f"https://www.instagram.com/{target_username}/")
+        print(f"\nclick the 'Followers' link for @{target_username} now (123k followers)")
+
+        page.wait_for_selector('div[role="dialog"]', timeout=0)
+        print("[+] dialog detected. scrolling...")
+        
+        page.mouse.click(600, 400) 
+        
+        last_count = 0
+        stuck_cycles = 0
+        
+        while len(captured_users) < amount:
+            for _ in range(5):
+                page.mouse.wheel(0, 1000) 
+                time.sleep(0.1)
+            
+            # wait
+            time.sleep(random.uniform(1.5, 2.0))
+            
+            current_count = len(captured_users)
+            print(f"    Status: {current_count}/{amount} captured...")
+
+            if current_count == last_count:
+                stuck_cycles += 1
+                # try scrolling up then down to reset lazy load
+                page.mouse.wheel(0, -500)
+                time.sleep(0.5)
+                page.mouse.wheel(0, 1500)
+                
+                if stuck_cycles > 10: 
+                    print("[!] scrolling stuck. moving to count phase.")
+                    break
+            else:
+                stuck_cycles = 0
+            
+            last_count = current_count
+
+        # --- STEP 4: FETCH COUNTS & SORT ---
+        print(f"\n[*] fetching follower counts...")
+        for i, user in enumerate(captured_users):
+            username = user['user']
+            try:
+                api_url = f"https://www.instagram.com/api/v1/users/web_profile_info/?username={username}"
+                profile_data = page.evaluate(f"""
+                    fetch('{api_url}', {{
+                        headers: {{ 'X-IG-App-ID': '936619743392459' }}
+                    }}).then(res => res.json())
+                """)
+                count = profile_data['data']['user']['edge_followed_by']['count']
+                final_results.append({'username': username, 'count': count})
+                print(f"[{i+1}/{len(captured_users)}] @{username}: {count}")
+            except:
+                continue
+            time.sleep(random.uniform(0.25, 0.5))
+
+        # Final Sort: High to Low
+        sorted_results = sorted(final_results, key=lambda x: x['count'], reverse=True)
+
+        with open("follower_ranking.txt", "w", encoding="utf-8") as f:
+            for entry in sorted_results:
+                f.write(f"{entry['count']} | @{entry['username']}\n")
+
+        print("\n[+] success. check follower_ranking.txt")
+        browser.close()
+
+# CONFIG
+run_interceptor_scraper("prockosock", "burner-username", "burner-password", amount=500) # replace amount with how many followers u have.
